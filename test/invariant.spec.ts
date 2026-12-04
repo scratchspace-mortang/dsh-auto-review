@@ -431,6 +431,60 @@ describe.skipIf(InvariantRegistry === undefined)('auto-review invariants', () =>
         localModelProbeFailed: '',
       })
     }).toThrow(/empty localModelProbeFailed/u)
+    expect(() => {
+      session.append('autoReview/verdict', {
+        reviewId: AutoReviewVerdictId('r-probe-provider'),
+        approvalId: ApprovalRequestId('a-probe-bad'),
+        toolName: 'bash',
+        provider: 'human',
+        durationMs: 0,
+        decision: 'allow',
+        reason: 'allowed',
+        outcome: 'allowed-once',
+        localModelProbeFailed: 'http://127.0.0.1:8082/v1/models: HTTP 502',
+      })
+    }).toThrow(/provider/u)
+    expect(() => {
+      session.append('autoReview/verdict', {
+        reviewId: AutoReviewVerdictId('r-probe-duration'),
+        approvalId: ApprovalRequestId('a-probe-bad'),
+        toolName: 'bash',
+        provider: 'local-model-probe',
+        durationMs: 4321,
+        decision: 'allow',
+        reason: 'allowed',
+        outcome: 'allowed-once',
+        localModelProbeFailed: 'http://127.0.0.1:8082/v1/models: HTTP 502',
+      })
+    }).toThrow(/durationMs/u)
+    expect(() => {
+      session.append('autoReview/verdict', {
+        reviewId: AutoReviewVerdictId('r-probe-cached'),
+        approvalId: ApprovalRequestId('a-probe-bad'),
+        toolName: 'bash',
+        provider: 'local-model-probe',
+        durationMs: 0,
+        decision: 'allow',
+        reason: 'allowed',
+        outcome: 'allowed-once',
+        cached: true,
+        localModelProbeFailed: 'http://127.0.0.1:8082/v1/models: HTTP 502',
+      })
+    }).toThrow(/cached:true/u)
+    expect(() => {
+      session.append('autoReview/verdict', {
+        reviewId: AutoReviewVerdictId('r-probe-escalation'),
+        approvalId: ApprovalRequestId('a-probe-bad'),
+        toolName: 'bash',
+        provider: 'local-model-probe',
+        durationMs: 0,
+        decision: 'allow',
+        reason: 'allowed',
+        outcome: 'allowed-once',
+        escalation: 'risk-policy',
+        localModelProbeFailed: 'http://127.0.0.1:8082/v1/models: HTTP 502',
+      })
+    }).toThrow(/localModelProbeFailed alongside escalation/u)
   })
 
   it('accepts an override referencing a deny verdict and fails an orphan', async () => {

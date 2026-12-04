@@ -2,6 +2,21 @@
 
 All notable changes to `dsh-auto-review` are documented here. The repo is pre-release; versions follow the DeepSeek Harness `0.1.0-rc.x` target runtime and bump on every behavior change.
 
+## [0.12.20] - 2026-12-05
+
+### Fixed
+
+- **A request withdrawn during the probe no longer starts a reviewer.** The abort check ran only after a failed probe, so a caller that cancelled while a passing probe was in flight still spent a reviewer run (up to `reviewerTimeoutMs`) and, with a warm verdict cache, could record an allow after the host had already recorded the call cancelled. The check now covers both probe outcomes, and a reviewer run aborts its own controller when the request signal was already aborted before its listener was attached.
+- **The audit-disabled AI budget counts reviews exactly.** The per-turn count is a dedicated counter instead of a filter over the bounded mirror, so an unreviewed probe allow (or a human grant) can no longer evict a real review from the budget and let one extra reviewer run.
+- **The invariant companion pins the probe record's identity:** the provider must be `local-model-probe`, `durationMs` must be 0, and a probe allow can never carry `cached: true`.
+- The probe URL is redacted in the audit evidence and the warning (origin and path only), so credentials or a query token in `localModelProbeUrl` cannot reach the durable session log.
+- The down-warning flag resets when the probe answers again, so a second outage in the same mount is reported.
+
+### Changed
+
+- The READMEs and this changelog name the one case where a local-model allow has no audit event: a request with no correlatable `approval/asked` event is allowed with a warning only, because the log offers no approval id to chain a verdict to.
+- Tests: the probe-allow loop now proves the downstream chain is never reached and that a live probe still reviews at the budget edge; new cases cover the abort-during-probe race, the mirror budget at its cap, a 4xx probe through the answerer, the uncorrelatable allow, the second outage, URL redaction, and the invariant's provider, duration, cached, and escalation pins.
+
 ## [0.12.19] - 2026-12-05
 
 ### Added

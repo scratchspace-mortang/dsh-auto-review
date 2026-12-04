@@ -20,7 +20,7 @@ import {
   probeLocalModel,
   resolveConfig,
 } from '../src/index.ts'
-import { dispatchAskedApproval, mountHarness } from './harness.ts'
+import { dispatchApproval, dispatchAskedApproval, mountHarness } from './harness.ts'
 
 const PROBE_URL = 'http://127.0.0.1:8082/v1/models'
 
@@ -44,6 +44,26 @@ function abortingFetch(_url: string, init: RequestInit): Promise<Response> {
   return new Promise<Response>((_resolve, reject) => {
     init.signal?.addEventListener('abort', () => reject(new Error('The operation was aborted')), { once: true })
   })
+}
+
+/** Release the probe fetch held by {@link pendingProbeFetch}. */
+let pendingProbeRelease: (() => void) | undefined
+
+/** Release the probe the test held in flight. */
+function releaseProbe(): void {
+  const release = pendingProbeRelease
+  pendingProbeRelease = undefined
+  release?.()
+}
+
+/** A probe fetch that stays in flight until the test releases it. */
+function pendingProbeFetch(): Promise<Response> {
+  const held = new Promise<Response>((resolve) => {
+    pendingProbeRelease = () => {
+      resolve(statusResponse(200))
+    }
+  })
+  return held
 }
 
 /** The last session event of a type. */
@@ -204,24 +224,41 @@ describe('answerer local-model rule', () => {
     expect(harness.subagents.starts).toHaveLength(0)
   })
 
-  it('allows every request in a turn while the probe is down (no budget is spent)', async () => {
+  it('allows every request in a turn while the probe is down, then reviews again once the probe returns', async () => {
     stubProbe(async () => statusResponse(503))
     const harness = await mountHarness({
       allowUnmarkedAudit: true,
       toolsPolicy: { overrides: { bash: 'ai' } },
       localModelProbeUrl: PROBE_URL,
     })
-    for (let index = 0; index < 12; index += 1) {
+    let downstreamCalled = false
+    const recordedNext = async (): Promise<ApprovalOutcome> => {
+      downstreamCalled = true
+      return 'allowed-once'
+    }
+    for (let index = 0; index < 11; index += 1) {
       const { outcome } = await dispatchAskedApproval(harness.ctx, harness.session, {
         agent: harness.agent,
         toolName: 'bash',
         callId: CallId(`call-many-${String(index)}`),
-      }, next)
+      }, recordedNext)
       expect(outcome).toBe('allowed-once')
     }
+    // The rules the probe allow must never reach: no reviewer, no delegation.
     expect(harness.subagents.starts).toHaveLength(0)
+    expect(downstreamCalled).toBe(false)
     const probeWarnings = harness.warnings.filter(warning => warning.includes('is not running'))
     expect(probeWarnings).toHaveLength(1)
+    // Eleven probe allows spent no AI budget, so a live probe still reviews.
+    stubProbe(async () => statusResponse(200))
+    const { outcome } = await dispatchAskedApproval(harness.ctx, harness.session, {
+      agent: harness.agent,
+      toolName: 'bash',
+      callId: CallId('call-probe-recovered'),
+    }, recordedNext)
+    expect(outcome).toBe('allowed-once')
+    expect(harness.subagents.starts).toHaveLength(1)
+    expect(downstreamCalled).toBe(false)
   })
 
   it('runs the normal review when the probe answers 200', async () => {
@@ -382,5 +419,156 @@ describe('answerer local-model rule', () => {
     const verdict = lastEvent(harness.session.snapshotEvents(), 'autoReview/verdict')
     expect(String(dataOf(verdict).localModelProbeFailed).length).toBeLessThanOrEqual(41)
     expect(String(dataOf(verdict).localModelProbeFailed).endsWith('…')).toBe(true)
+  })
+
+  it('cancels the request when the caller aborts while the probe is in flight', async () => {
+    stubProbe(pendingProbeFetch)
+    const harness = await mountHarness({
+      allowUnmarkedAudit: true,
+      toolsPolicy: { overrides: { bash: 'ai' } },
+      localModelProbeUrl: PROBE_URL,
+    })
+    const controller = new AbortController()
+    const pending = dispatchAskedApproval(harness.ctx, harness.session, {
+      agent: harness.agent,
+      toolName: 'bash',
+      callId: CallId('call-abort-in-probe'),
+      signal: controller.signal,
+    }, next)
+    controller.abort()
+    releaseProbe()
+    const { outcome } = await pending
+    expect(outcome).toBe('cancelled')
+    expect(harness.subagents.starts).toHaveLength(0)
+    expect(lastEvent(harness.session.snapshotEvents(), 'autoReview/verdict')).toBeUndefined()
+  })
+
+  it('keeps the AI budget exact on an audit-disabled host when a probe allow fills the mirror', async () => {
+    stubProbe(async () => statusResponse(200))
+    const harness = await mountHarness({
+      toolsPolicy: { overrides: { bash: 'ai' } },
+      localModelProbeUrl: PROBE_URL,
+    })
+    for (let index = 0; index < 10; index += 1) {
+      const { outcome } = await dispatchAskedApproval(harness.ctx, harness.session, {
+        agent: harness.agent,
+        toolName: 'bash',
+        callId: CallId(`call-reviewed-${String(index)}`),
+      }, next)
+      expect(outcome).toBe('allowed-once')
+    }
+    expect(harness.subagents.starts).toHaveLength(10)
+    // A probe allow takes an unreviewed slot in the bounded mirror; it must
+    // not evict a reviewed verdict from the answerer's own budget count.
+    stubProbe(async () => statusResponse(502))
+    const probeDown = await dispatchAskedApproval(harness.ctx, harness.session, {
+      agent: harness.agent,
+      toolName: 'bash',
+      callId: CallId('call-budget-probe'),
+    }, next)
+    expect(probeDown.outcome).toBe('allowed-once')
+    const status = invoke(harness.commands.registered[0], harness, 'status')
+    expect((status as { text: string }).text).toContain('AI verdicts this turn: 10/10')
+    stubProbe(async () => statusResponse(200))
+    let downstreamCalled = false
+    const overBudget = await dispatchAskedApproval(harness.ctx, harness.session, {
+      agent: harness.agent,
+      toolName: 'bash',
+      callId: CallId('call-over-budget'),
+    }, async () => {
+      downstreamCalled = true
+      return 'rejected'
+    })
+    expect(overBudget.outcome).toBe('rejected')
+    expect(downstreamCalled).toBe(true)
+    expect(harness.subagents.starts).toHaveLength(10)
+  })
+
+  it('runs the normal review when the probe answers 404', async () => {
+    stubProbe(async () => statusResponse(404))
+    const harness = await mountHarness({
+      allowUnmarkedAudit: true,
+      toolsPolicy: { overrides: { bash: 'ai' } },
+      localModelProbeUrl: PROBE_URL,
+    })
+    const { outcome } = await dispatchAskedApproval(harness.ctx, harness.session, {
+      agent: harness.agent,
+      toolName: 'bash',
+      callId: CallId('call-4xx'),
+    }, next)
+    expect(outcome).toBe('allowed-once')
+    expect(harness.subagents.starts).toHaveLength(1)
+    const verdict = lastEvent(harness.session.snapshotEvents(), 'autoReview/verdict')
+    expect(dataOf(verdict).localModelProbeFailed).toBeUndefined()
+  })
+
+  it('allows an uncorrelatable request while the probe is down and warns instead of auditing', async () => {
+    stubProbe(async () => statusResponse(502))
+    const harness = await mountHarness({
+      allowUnmarkedAudit: true,
+      toolsPolicy: { overrides: { bash: 'ai' } },
+      localModelProbeUrl: PROBE_URL,
+    })
+    let downstreamCalled = false
+    const outcome = await dispatchApproval(harness.ctx, {
+      agent: harness.agent,
+      toolName: 'bash',
+      callId: CallId('call-uncorrelated'),
+    }, async () => {
+      downstreamCalled = true
+      return 'rejected'
+    })
+    expect(outcome).toBe('allowed-once')
+    expect(downstreamCalled).toBe(false)
+    expect(harness.warnings.join('\n')).toContain('no correlatable approval/asked')
+  })
+
+  it('reports a second outage after the probe recovers', async () => {
+    stubProbe(async () => statusResponse(502))
+    const harness = await mountHarness({
+      allowUnmarkedAudit: true,
+      toolsPolicy: { overrides: { bash: 'ai' } },
+      localModelProbeUrl: PROBE_URL,
+    })
+    await dispatchAskedApproval(harness.ctx, harness.session, {
+      agent: harness.agent,
+      toolName: 'bash',
+      callId: CallId('call-outage-1'),
+    }, next)
+    stubProbe(async () => statusResponse(200))
+    await dispatchAskedApproval(harness.ctx, harness.session, {
+      agent: harness.agent,
+      toolName: 'bash',
+      callId: CallId('call-outage-2'),
+    }, next)
+    stubProbe(async () => statusResponse(502))
+    await dispatchAskedApproval(harness.ctx, harness.session, {
+      agent: harness.agent,
+      toolName: 'bash',
+      callId: CallId('call-outage-3'),
+    }, next)
+    const probeWarnings = harness.warnings.filter(warning => warning.includes('is not running'))
+    expect(probeWarnings).toHaveLength(2)
+  })
+
+  it('redacts probe URL credentials and query tokens out of the audit and the warning', async () => {
+    stubProbe(async () => statusResponse(502))
+    const secretUrl = 'http://probe-user:probe-secret@127.0.0.1:8082/v1/models?token=probe-token'
+    const harness = await mountHarness({
+      allowUnmarkedAudit: true,
+      toolsPolicy: { overrides: { bash: 'ai' } },
+      localModelProbeUrl: secretUrl,
+    })
+    await dispatchAskedApproval(harness.ctx, harness.session, {
+      agent: harness.agent,
+      toolName: 'bash',
+      callId: CallId('call-redacted'),
+    }, next)
+    const verdict = lastEvent(harness.session.snapshotEvents(), 'autoReview/verdict')
+    const written = `${harness.warnings.join('\n')}\n${JSON.stringify(verdict)}`
+    expect(written).toContain('127.0.0.1:8082/v1/models')
+    expect(written).not.toContain('probe-secret')
+    expect(written).not.toContain('probe-token')
+    expect(written).not.toContain('probe-user')
   })
 })

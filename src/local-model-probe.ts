@@ -21,6 +21,25 @@ export const DEFAULT_LOCAL_MODEL_PROBE_TIMEOUT_MS = 1500
  */
 export const LOCAL_MODEL_PROBE_PROVIDER = 'local-model-probe'
 
+/**
+ * The probe URL as it may be written to the audit log and the journal: the
+ * origin and path only. A `user:pass@` component and any query string are
+ * dropped, because both the session log and the journal are durable and a
+ * probe URL may carry a token; the probe itself still fetches the configured
+ * URL unchanged. A URL that does not parse is replaced entirely, since no
+ * fragment of it can be shown to be safe.
+ * @param url - the configured probe URL.
+ * @returns the redacted display form.
+ */
+export function displayProbeUrl(url: string): string {
+  try {
+    const parsed = new URL(url)
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`
+  } catch {
+    return '<configured localModelProbeUrl>'
+  }
+}
+
 /** One probe outcome. */
 export interface LocalModelProbeResult {
   /** True when the endpoint answered below 500: any HTTP answer means the server is up. */

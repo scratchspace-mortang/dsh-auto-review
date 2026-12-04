@@ -449,6 +449,10 @@ export async function runReview(
     controller.abort()
   }
   request.signal?.addEventListener('abort', onAbort, { once: true })
+  // An abort that landed before this listener was attached never fires it, so
+  // mirror the state onto the controller: no caller may start a reviewer
+  // child for a request the host already settled.
+  if (request.signal?.aborted === true) controller.abort()
   let reviewerSessionId: SessionId | undefined
   let model: string | undefined
   let run: import('@deepseek-ai/dsh-subagent').SubagentRun | undefined

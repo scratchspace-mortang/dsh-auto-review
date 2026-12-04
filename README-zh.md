@@ -257,7 +257,7 @@ dsh --profile web --dump-config | grep -A4 'id: auto-review'
 
 ### 本地模型未运行时
 
-`localModelProbeUrl` 让 answerer 在启动 reviewer 之前先询问本地模型是否在运行：向该 URL 发送一次 `GET` 并读取状态。连接被拒、超时或 5xx 应答表示模型未运行，此时 `ai` 策略的请求直接放行且不审查。审计事件是一条落定为 `allowed-once` 的 `allow`，携带 `localModelProbeFailed`（URL 与探测证据）而不是 reviewer 裁决。不会启动 reviewer，不应用风险上限，也不消耗任一每回合预算，因为本地模型规则决定的是是否运行审查本身。其他任何 HTTP 应答（包括路径写错时的 4xx）都走正常审查路径：探测出问题必须偏向审查，而不是偏向放行。URL 未设置或为空则关闭探测。
+`localModelProbeUrl` 让 answerer 在启动 reviewer 之前先询问本地模型是否在运行：向该 URL 发送一次 `GET` 并读取状态。连接被拒、超时或 5xx 应答表示模型未运行，此时 `ai` 策略的请求直接放行且不审查。审计事件是一条落定为 `allowed-once` 的 `allow`，携带 `localModelProbeFailed`（URL 与探测证据）而不是 reviewer 裁决。不会启动 reviewer，不应用风险上限，也不消耗任一每回合预算，因为本地模型规则决定的是是否运行审查本身。其他任何 HTTP 应答（包括路径写错时的 4xx）都走正常审查路径：探测出问题必须偏向审查，而不是偏向放行。URL 未设置或为空则关闭探测。 如果宿主派发了一个没有可关联 `approval/asked` 事件的请求，它仍按同一规则放行，只记录一条警告而不是审计事件，因为没有审批 id 可供裁决链引用。
 
 探测是可选功能，且只反映本地模型。reviewer 使用云端 `reviewerModel` 时，它不能证明 reviewer 不可达；它的用途是让本地模型下线时，运维者仍能有意识地让代理继续工作，并逐条审计放行。真正运行后失败的 reviewer 仍按 `fallbackPolicy` 处理，`never` 策略与 owner 自己的开关仍然优先。
 

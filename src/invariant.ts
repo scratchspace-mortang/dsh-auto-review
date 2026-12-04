@@ -20,6 +20,7 @@ import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { sessionEvents } from './session-events.ts'
 import { readToolResult, toolResultText } from './session-message.ts'
 import { AUTO_REVIEW_FALLBACKS, CIRCUIT_MARKER_PATTERN, DENY_MARKER_PATTERN, FALLBACK_MARKER_PATTERN, NEVER_MARKER_PATTERN } from './events.ts'
+import { LOCAL_MODEL_PROBE_PROVIDER } from './local-model-probe.ts'
 
 const PACKAGE_NAME = 'dsh-auto-review'
 
@@ -186,6 +187,18 @@ const install: InvariantInstaller = Object.assign((ctx: Context, fail: Invariant
         }
         if (data.escalation !== undefined) {
           fail(`autoReview/verdict ${JSON.stringify(data.reviewId)} carries localModelProbeFailed alongside escalation ${JSON.stringify(data.escalation)}`)
+        }
+        // The record's identity is part of its meaning: only this provider can
+        // write it, a probe allow spends no reviewer time, and it can never be
+        // a cache replay of an earlier judgment.
+        if (data.provider !== LOCAL_MODEL_PROBE_PROVIDER) {
+          fail(`autoReview/verdict ${JSON.stringify(data.reviewId)} carries localModelProbeFailed with provider ${JSON.stringify(data.provider)}`)
+        }
+        if (data.durationMs !== 0) {
+          fail(`autoReview/verdict ${JSON.stringify(data.reviewId)} carries localModelProbeFailed with durationMs ${JSON.stringify(data.durationMs)}`)
+        }
+        if (data.cached === true) {
+          fail(`autoReview/verdict ${JSON.stringify(data.reviewId)} carries localModelProbeFailed alongside cached:true`)
         }
       }
       if (data.ownerGrant !== undefined) {

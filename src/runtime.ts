@@ -27,7 +27,7 @@ import { fingerprint, VerdictCache } from './cache.ts'
 import { hasAiPolicy, resolveConfig, riskExceeds } from './config.ts'
 import type { Config, ResolvedConfig, ToolReviewPolicy } from './config.ts'
 import { guardReviewerContext, ReviewerChildren } from './isolation.ts'
-import { LOCAL_MODEL_PROBE_PROVIDER, probeLocalModel } from './local-model-probe.ts'
+import { displayProbeUrl, LOCAL_MODEL_PROBE_PROVIDER, probeLocalModel } from './local-model-probe.ts'
 import { messages } from './messages.ts'
 import { makeAutoReviewProjection } from './projection.ts'
 import {
@@ -113,6 +113,13 @@ interface SessionMemory {
   verdicts: MemoryVerdict[]
   /** Reviewer failures in the open turn. */
   failures: number
+  /**
+   * Reviewer runs in the open turn. Counted separately from `verdicts` because
+   * that list is bounded by the breaker window and also holds not-reviewed
+   * entries (human grants, probe allows), which would otherwise evict a real
+   * review from the budget count.
+   */
+  reviews: number
   /** Hard-disable (never) rejections in the open turn. */
   rejections: number
   /** Denials of the open turn, newest first (bounded) — the `approve` feed. */
@@ -288,6 +295,7 @@ export class AutoReviewRuntime {
         turnSeq,
         verdicts: [],
         failures: 0,
+        reviews: 0,
         rejections: 0,
         denies: [],
         circuit: undefined,
@@ -301,6 +309,7 @@ export class AutoReviewRuntime {
 
   /** Record one settled review outcome in the in-memory mirror (audit-disabled hosts). */
   private recordVerdictMemory(memory: SessionMemory, verdict: MemoryVerdict): void {
+    if (verdict.reviewed) memory.reviews += 1
     memory.verdicts.unshift(verdict)
     if (memory.verdicts.length > this.config.circuitBreaker.windowSize) memory.verdicts.length = this.config.circuitBreaker.windowSize
     if (verdict.denial) {
@@ -323,7 +332,7 @@ export class AutoReviewRuntime {
   private verdictsInOpenTurn(session: Session, memory: SessionMemory): number {
     return this.auditMayAppend()
       ? autoReviewsInOpenTurn(sessionEvents(session))
-      : memory.verdicts.filter(verdict => verdict.reviewed).length
+      : memory.reviews
   }
 
   private failuresInOpenTurn(session: Session, memory: SessionMemory): number {
@@ -413,11 +422,12 @@ export class AutoReviewRuntime {
     // (settled above), and a failed REVIEW still takes the configured
     // fallbackPolicy: only a failed local-model probe leads to allow.
     const localModelFailure = await this.localModelProbeFailure()
-    if (localModelFailure !== undefined) {
-      // A request the caller already withdrew is not granted by this path.
-      if (request.signal?.aborted === true) return 'cancelled'
-      return this.allowWithoutLocalModel(request, approvalId, localModelFailure)
-    }
+    // A request the caller withdrew while the probe ran is settled by NEITHER
+    // path: allowing it would contradict the host's own `cancelled` record,
+    // and reviewing it would spend a reviewer run on a dead request (the
+    // reviewer's abort listener cannot fire for an already-aborted signal).
+    if (request.signal?.aborted === true) return 'cancelled'
+    if (localModelFailure !== undefined) return this.allowWithoutLocalModel(request, approvalId, localModelFailure)
     // Separate budgets: real AI verdicts vs reviewer failures. A broken
     // reviewer burns the failure budget (then delegates) without eating the
     // AI-decision budget, and vice versa.
@@ -501,14 +511,20 @@ export class AutoReviewRuntime {
     const url = this.config.localModelProbeUrl
     if (url === undefined) return undefined
     const result = await probeLocalModel(url, this.config.localModelProbeTimeoutMs)
-    if (result.ok) return undefined
+    if (result.ok) {
+      // The warning below promises it speaks "until it answers": reset here so
+      // a second outage later in the same mount is reported again.
+      this.warnedLocalModelDown = false
+      return undefined
+    }
+    const shown = displayProbeUrl(url)
     if (!this.warnedLocalModelDown) {
       this.warnedLocalModelDown = true
       this.ctx.logger.warn(
-        `auto-review: the local model at ${url} is not running (${result.detail}), so ai-policy requests are allowed without review until it answers. localModelProbeUrl configures the probe; a failed REVIEW still uses fallbackPolicy.`,
+        `auto-review: the local model at ${shown} is not running (${result.detail}), so ai-policy requests are allowed without review until it answers. localModelProbeUrl configures the probe; a failed REVIEW still uses fallbackPolicy.`,
       )
     }
-    return truncate(`${url}: ${result.detail}`, this.config.reasonMaxChars)
+    return truncate(`${shown}: ${result.detail}`, this.config.reasonMaxChars)
   }
 
   /**
@@ -981,7 +997,7 @@ export class AutoReviewRuntime {
         }).join(', '))]
       const verdictsUsed = auditOk
         ? autoReviewsInOpenTurn(sessionEvents(session))
-        : memory.verdicts.filter(verdict => verdict.reviewed).length
+        : memory.reviews
       const failuresUsed = auditOk ? autoReviewFailuresInOpenTurn(sessionEvents(session)) : memory.failures
       const auditOff = !auditOk && !this.config.allowUnmarkedAudit
       return {
