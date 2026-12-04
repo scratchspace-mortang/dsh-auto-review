@@ -143,9 +143,10 @@ export function applyAutoReview(state: AutoReviewProjectionState, event: Session
     case 'autoReview/verdict': {
       const data = event.data
       const decision = data.decision !== undefined
-      // A human grant is a decided request but not a review: no reviewer ran,
-      // so it must not spend the AI budget the panel reports against.
-      const reviewed = decision && data.humanAuthorized === undefined
+      // A human grant and a local-model-probe allow are decided requests but
+      // not reviews: no reviewer ran, so neither may spend the AI budget the
+      // panel reports against.
+      const reviewed = decision && data.humanAuthorized === undefined && data.localModelProbeFailed === undefined
       const failure = data.fallback !== undefined && data.fallback !== 'cancelled'
       const denial = data.decision === 'deny' || data.escalation === 'risk-policy'
       const row = verdictView(data, event.time)

@@ -118,6 +118,8 @@ dsh --profile web --dump-config | grep -A4 'id: auto-review'
 | `reviewerLlmProvider` | *(继承)* | 审查器运行使用的 LLM provider；不设置则继承会话代理的 provider。需同时设置 `reviewerModel` |
 | `reviewerReasoningEffort` | *(模型默认)* | 审查器运行的推理强度；不设置则沿用模型默认值或继承的强度 |
 | `reviewerTimeoutMs` | `60000` | 裁决截止时间；超时后应用 fallback 策略 |
+| `localModelProbeUrl` | *（关闭）* | 本地模型的 HTTP(S) 健康检查 URL（例如 `http://127.0.0.1:8082/v1/models`）。设置后，answerer 在启动 reviewer 之前先探测：连接被拒、超时或 5xx 应答表示本地模型未运行，`ai` 策略的请求直接放行且不审查（审计为 `localModelProbeFailed`）；其他 HTTP 应答走正常审查。它只反映本地模型，不代表 reviewer 自身路由不可用 |
+| `localModelProbeTimeoutMs` | `1500` | 探测超时（毫秒）；限制本地模型下线时每个 `ai` 策略请求多出的等待 |
 | `reviewerTools` | `[read, glob, grep]` | 审查器子代理的工具白名单（必须非空） |
 | `fallbackPolicy` | `rejected` | 审查器失败时的策略：`rejected`（失败关闭）/ `delegate` / `allow-once` |
 | `maxReviewsPerTurn` | `10` | 每个开放轮次真实 AI 裁决的预算；超出后请求委派给人类 |
@@ -252,6 +254,13 @@ dsh --profile web --dump-config | grep -A4 'id: auto-review'
 - **审查器的规则与之一致** —— 提示词写明记录里的 `[user]` 行是你的原话，其中的明确授权就是决定。这对短语表不认识的写法（其他语言、特殊说法）有用：那时审查器照常运行。
 
 `/auto-review approve` 走同一条路：它直接放行同一工具的下一次请求，不再送审。
+
+### 本地模型未运行时
+
+`localModelProbeUrl` 让 answerer 在启动 reviewer 之前先询问本地模型是否在运行：向该 URL 发送一次 `GET` 并读取状态。连接被拒、超时或 5xx 应答表示模型未运行，此时 `ai` 策略的请求直接放行且不审查。审计事件是一条落定为 `allowed-once` 的 `allow`，携带 `localModelProbeFailed`（URL 与探测证据）而不是 reviewer 裁决。不会启动 reviewer，不应用风险上限，也不消耗任一每回合预算，因为本地模型规则决定的是是否运行审查本身。其他任何 HTTP 应答（包括路径写错时的 4xx）都走正常审查路径：探测出问题必须偏向审查，而不是偏向放行。URL 未设置或为空则关闭探测。
+
+探测是可选功能，且只反映本地模型。reviewer 使用云端 `reviewerModel` 时，它不能证明 reviewer 不可达；它的用途是让本地模型下线时，运维者仍能有意识地让代理继续工作，并逐条审计放行。真正运行后失败的 reviewer 仍按 `fallbackPolicy` 处理，`never` 策略与 owner 自己的开关仍然优先。
+
 
 ## dsh-eval —— 代理评估引擎
 

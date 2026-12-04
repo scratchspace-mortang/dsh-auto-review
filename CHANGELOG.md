@@ -2,6 +2,17 @@
 
 All notable changes to `dsh-auto-review` are documented here. The repo is pre-release; versions follow the DeepSeek Harness `0.1.0-rc.x` target runtime and bump on every behavior change.
 
+## [0.12.19] - 2026-12-05
+
+### Added
+
+- **An opt-in local-model probe: allow without review when the local model is down, and audit it.** `localModelProbeUrl` names the local model's HTTP(S) health surface (for example `http://127.0.0.1:8082/v1/models`). When it is set, the answerer probes the endpoint before a reviewer runs. A refused connection, a transport error, a timeout, or a 5xx answer means the local model is not running, and an `ai`-policy request is allowed without review. No reviewer starts and neither per-turn budget is spent, because the local-model rule decides whether a review runs at all; the owner's own grant path and the `never` policy still settle first. The audit event is an `allow` that settled `allowed-once` and carries `localModelProbeFailed` with the probe URL and the failure evidence, so the decision reconstructs from the session log like every other one. The invariant companion pins the shape: always an allow that settled `allowed-once`, never a risk level, a grant, or an escalation. `localModelProbeTimeoutMs` (default `1500`) bounds the wait the probe adds to each request. Any other HTTP answer, including a 4xx from a mistyped path, runs the normal review path, because a broken probe must fail toward review, not toward allow. An unset or blank URL disables the probe.
+- The probe reports on the LOCAL model only. With a cloud `reviewerModel` it does not prove the reviewer is unreachable; it exists so a host can keep working while the model its reviewer route depends on is down. A reviewer that runs and then fails still takes `fallbackPolicy` — only a failed local-model probe leads to allow. This is the availability decision the subagent seam cannot make: the in-process driver and the LLM adapter both flatten an unreachable model into the same error as every other reviewer failure, so the probe asks a URL the operator chooses instead of guessing from the review result.
+
+### Changed
+
+- The in-memory `/auto-review status` AI-verdict count now filters to reviewed verdicts, matching the answerer's budget once a local-model-probe allow (or the pre-existing human grant) landed in the audit-disabled mirror.
+
 ## [Unreleased]
 
 ### Added

@@ -27,6 +27,7 @@ import { fingerprint, VerdictCache } from './cache.ts'
 import { hasAiPolicy, resolveConfig, riskExceeds } from './config.ts'
 import type { Config, ResolvedConfig, ToolReviewPolicy } from './config.ts'
 import { guardReviewerContext, ReviewerChildren } from './isolation.ts'
+import { LOCAL_MODEL_PROBE_PROVIDER, probeLocalModel } from './local-model-probe.ts'
 import { messages } from './messages.ts'
 import { makeAutoReviewProjection } from './projection.ts'
 import {
@@ -204,6 +205,12 @@ export class AutoReviewRuntime {
   /** Pending circuit-breaker abort-turn timers, cleared when the plugin unloads. */
   private readonly pendingAborts = new Set<ReturnType<typeof setTimeout>>()
 
+  /**
+   * Set once the local-model probe first reports the model down: the operator
+   * gets one warning per mount instead of one per request.
+   */
+  private warnedLocalModelDown = false
+
   /** Same-fingerprint verdict cache (TTL + eviction only; no verdict semantics). */
   private readonly cache: VerdictCache
 
@@ -364,12 +371,14 @@ export class AutoReviewRuntime {
    * AND both per-turn budgets remain AND the rejection circuit breaker is
    * not tripped; everything else delegates via `next()` (or deterministically
    * rejects for `never`). The reviewer's own asks are always delegated
-   * (anti-recursion).
+   * (anti-recursion). While the configured local-model probe reports the
+   * local model down, an `ai`-policy request is allowed without review
+   * (audited), before the per-turn budgets apply.
    * @param request - the pending decision.
    * @param next - the downstream answerer chain.
    * @returns the closed approval outcome.
    */
-  answer(request: ApprovalRequest, next: () => Promise<ApprovalOutcome>): Promise<ApprovalOutcome> {
+  async answer(request: ApprovalRequest, next: () => Promise<ApprovalOutcome>): Promise<ApprovalOutcome> {
     // Anti-recursion: a reviewer child's own approval asks go to the human chain.
     if (this.reviewerSessions.has(request.agent.id)) return next()
     const session = request.agent.session
@@ -395,6 +404,19 @@ export class AutoReviewRuntime {
     // reviewed, so it is settled without a reviewer.
     if (reviewerOff !== undefined && approvalId !== undefined) {
       return this.settleGrant(request, approvalId, reviewerOff.quote)
+    }
+    // The local-model rule decides whether a reviewer runs AT ALL, so it comes
+    // before the per-turn budgets and the circuit breaker: while the local
+    // model is down an ai-policy request is allowed without review, and a
+    // settlement that spends no reviewer run must not consume either budget.
+    // It never bypasses `never` (settled above) or the owner's off switch
+    // (settled above), and a failed REVIEW still takes the configured
+    // fallbackPolicy: only a failed local-model probe leads to allow.
+    const localModelFailure = await this.localModelProbeFailure()
+    if (localModelFailure !== undefined) {
+      // A request the caller already withdrew is not granted by this path.
+      if (request.signal?.aborted === true) return 'cancelled'
+      return this.allowWithoutLocalModel(request, approvalId, localModelFailure)
     }
     // Separate budgets: real AI verdicts vs reviewer failures. A broken
     // reviewer burns the failure budget (then delegates) without eating the
@@ -463,6 +485,83 @@ export class AutoReviewRuntime {
       this.probeAuditResult(result)
     } else {
       this.recordVerdictMemory(this.memoryFor(session), { id: String(reviewId), toolName: request.toolName, denial: false, reviewed: false })
+    }
+    return Promise.resolve('allowed-once')
+  }
+
+  /**
+   * Run the configured local-model probe, when one is configured. An unset URL
+   * means no probe and no signal. A failed probe yields its evidence (the URL
+   * plus the failure) and emits one warning per mount; a reachable endpoint
+   * yields undefined so the normal review path runs.
+   * @returns the probe-failure evidence, or undefined when the probe passed or
+   *   is not configured.
+   */
+  private async localModelProbeFailure(): Promise<string | undefined> {
+    const url = this.config.localModelProbeUrl
+    if (url === undefined) return undefined
+    const result = await probeLocalModel(url, this.config.localModelProbeTimeoutMs)
+    if (result.ok) return undefined
+    if (!this.warnedLocalModelDown) {
+      this.warnedLocalModelDown = true
+      this.ctx.logger.warn(
+        `auto-review: the local model at ${url} is not running (${result.detail}), so ai-policy requests are allowed without review until it answers. localModelProbeUrl configures the probe; a failed REVIEW still uses fallbackPolicy.`,
+      )
+    }
+    return truncate(`${url}: ${result.detail}`, this.config.reasonMaxChars)
+  }
+
+  /**
+   * Settle an `ai`-policy request while the local model is down: record the
+   * log-only allow verdict that names the probe failure, and return the grant.
+   * No reviewer runs, neither per-turn budget is spent, and the risk policy
+   * does not apply because no reviewer judged the call. On an audit-disabled
+   * host the grant reaches the in-memory mirror instead, marked not reviewed;
+   * an uncorrelatable request (no `approval/asked` id to chain to) is still
+   * allowed, with a warning, because the local-model rule exists to keep the
+   * agent working while the model is down.
+   * @param request - the pending decision.
+   * @param approvalId - the correlated `approval/asked` id, when one exists.
+   * @param evidence - the probe failure (`url: detail`, already capped).
+   * @returns the closed grant.
+   */
+  private allowWithoutLocalModel(
+    request: ApprovalRequest,
+    approvalId: ApprovalRequestId | undefined,
+    evidence: string,
+  ): Promise<ApprovalOutcome> {
+    const session = request.agent.session
+    const reviewId = newVerdictId()
+    const reason = truncate(
+      `the local model is not running (${evidence}), so the request is allowed without review`,
+      this.config.reasonMaxChars,
+    )
+    if (approvalId !== undefined && this.auditMayAppend()) {
+      const result = (session.append as unknown as VerdictAppend)('autoReview/verdict', {
+        reviewId,
+        approvalId,
+        toolName: request.toolName,
+        ...request.callId !== undefined ? { callId: request.callId } : {},
+        provider: LOCAL_MODEL_PROBE_PROVIDER,
+        durationMs: 0,
+        decision: 'allow',
+        reason,
+        outcome: 'allowed-once',
+        localModelProbeFailed: evidence,
+      }, { ignorable: true })
+      this.probeAuditResult(result)
+    } else {
+      this.recordVerdictMemory(this.memoryFor(session), {
+        id: String(reviewId),
+        toolName: request.toolName,
+        denial: false,
+        reviewed: false,
+      })
+      if (approvalId === undefined) {
+        this.ctx.logger.warn(
+          `auto-review: allowed ${request.toolName} without review because the local model is down, and the request has no correlatable approval/asked event to audit`,
+        )
+      }
     }
     return Promise.resolve('allowed-once')
   }
@@ -880,7 +979,9 @@ export class AutoReviewRuntime {
             : `fallback(${(verdict as { fallback?: string }).fallback ?? '?'})`
           return `${verdict.toolName}: ${label}`
         }).join(', '))]
-      const verdictsUsed = auditOk ? autoReviewsInOpenTurn(sessionEvents(session)) : memory.verdicts.length
+      const verdictsUsed = auditOk
+        ? autoReviewsInOpenTurn(sessionEvents(session))
+        : memory.verdicts.filter(verdict => verdict.reviewed).length
       const failuresUsed = auditOk ? autoReviewFailuresInOpenTurn(sessionEvents(session)) : memory.failures
       const auditOff = !auditOk && !this.config.allowUnmarkedAudit
       return {

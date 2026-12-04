@@ -6,6 +6,7 @@
  */
 
 import z from '@deepseek-ai/schemastery'
+import { DEFAULT_LOCAL_MODEL_PROBE_TIMEOUT_MS } from './local-model-probe.ts'
 import type { UiLanguage } from './messages.ts'
 
 /**
@@ -145,6 +146,28 @@ export interface Config {
   /** Verdict deadline in milliseconds. Default 60000. */
   reviewerTimeoutMs?: number
   /**
+   * HTTP(S) health URL of the LOCAL model (for example
+   * `http://127.0.0.1:8082/v1/models`). When set, the answerer probes it
+   * before a reviewer runs:
+   *
+   * - a refused connection, a transport error, a timeout, or a 5xx answer
+   *   means the local model is not running, and an `ai`-policy request is
+   *   allowed without review, audited as `localModelProbeFailed`;
+   * - any other HTTP answer (2xx, 3xx, or a 4xx) means the endpoint is up, and
+   *   the normal review path runs unchanged.
+   *
+   * Unset or empty disables the probe. The probe says nothing about the
+   * reviewer's own route: with a cloud `reviewerModel`, a down local model
+   * only disables review, it does not prove the reviewer is unreachable.
+   */
+  localModelProbeUrl?: string
+  /**
+   * Probe deadline in milliseconds (default
+   * {@link DEFAULT_LOCAL_MODEL_PROBE_TIMEOUT_MS}). Bounds the wait a down
+   * local model adds to each `ai`-policy request.
+   */
+  localModelProbeTimeoutMs?: number
+  /**
    * The reviewer's tool allow-list — read-only tools by default. The subagent
    * `toolFilter` is an allow-list: anything not named here is invisible to
    * and unexecutable by the reviewer child. Must be non-empty.
@@ -218,6 +241,8 @@ export interface ResolvedConfig {
   readonly reviewerLlmProvider: string | undefined
   readonly reviewerReasoningEffort: string | undefined
   readonly reviewerTimeoutMs: number
+  readonly localModelProbeUrl: string | undefined
+  readonly localModelProbeTimeoutMs: number
   readonly reviewerTools: readonly string[]
   readonly fallbackPolicy: FallbackPolicy
   readonly maxReviewsPerTurn: number
@@ -272,6 +297,8 @@ export const Config: z<Config> = z.object({
   reviewerLlmProvider: z.string(),
   reviewerReasoningEffort: z.string(),
   reviewerTimeoutMs: z.number().default(60_000),
+  localModelProbeUrl: z.string(),
+  localModelProbeTimeoutMs: z.number().default(DEFAULT_LOCAL_MODEL_PROBE_TIMEOUT_MS),
   reviewerTools: z.array(z.string()).default(['read', 'glob', 'grep']),
   fallbackPolicy: FALLBACK.default('rejected'),
   maxReviewsPerTurn: z.number().default(10),
@@ -319,6 +346,22 @@ export function hasAiPolicy(config: ResolvedConfig): boolean {
   return config.riskRules.some(rule => rule.policy === 'ai')
 }
 
+/**
+ * Whether a string is an absolute http(s) URL — the only shape the
+ * local-model probe can call.
+ * @param value - the candidate URL.
+ * @returns true when it parses as http: or https:.
+ */
+function isHttpUrl(value: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    return false
+  }
+  return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+}
+
 /** Whether `level` ranks strictly above `cap` in {@link RISK_ORDER}. */
 export function riskExceeds(level: RiskLevel, cap: RiskLevel): boolean {
   return RISK_ORDER.indexOf(level) > RISK_ORDER.indexOf(cap)
@@ -345,6 +388,16 @@ export function resolveConfig(config: Config = {}): ResolvedConfig {
   }
   if (!Number.isSafeInteger(config.reasonMaxChars ?? 2000) || (config.reasonMaxChars ?? 2000) <= 0) {
     throw new TypeError(`reasonMaxChars must be a positive safe integer, got ${String(config.reasonMaxChars)}`)
+  }
+  const probeUrl = config.localModelProbeUrl?.trim()
+  if (probeUrl !== undefined && probeUrl !== '') {
+    if (!isHttpUrl(probeUrl)) {
+      throw new TypeError(`localModelProbeUrl must be an absolute http(s) URL, got ${String(config.localModelProbeUrl)}`)
+    }
+  }
+  const probeTimeoutMs = config.localModelProbeTimeoutMs ?? DEFAULT_LOCAL_MODEL_PROBE_TIMEOUT_MS
+  if (!Number.isSafeInteger(probeTimeoutMs) || probeTimeoutMs <= 0) {
+    throw new TypeError(`localModelProbeTimeoutMs must be a positive safe integer, got ${String(config.localModelProbeTimeoutMs)}`)
   }
   const turns = config.contextBudget?.turns ?? DEFAULT_CONTEXT_TURNS
   if (!Number.isSafeInteger(turns) || turns < 0) {
@@ -402,6 +455,8 @@ export function resolveConfig(config: Config = {}): ResolvedConfig {
     reviewerLlmProvider: config.reviewerLlmProvider,
     reviewerReasoningEffort: config.reviewerReasoningEffort,
     reviewerTimeoutMs: config.reviewerTimeoutMs ?? 60_000,
+    localModelProbeUrl: probeUrl === '' ? undefined : probeUrl,
+    localModelProbeTimeoutMs: probeTimeoutMs,
     reviewerTools,
     fallbackPolicy: config.fallbackPolicy ?? 'rejected',
     maxReviewsPerTurn: config.maxReviewsPerTurn ?? 10,

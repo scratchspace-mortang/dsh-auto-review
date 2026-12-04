@@ -37,6 +37,17 @@ describe('autoReview projection fold', () => {
     expect(viewAutoReview(state)).toMatchObject({ verdictsUsed: 0, allows: 1, denies: 0 })
   })
 
+  it('counts a local-model-probe allow as an allow without spending either budget', () => {
+    let state = initAutoReviewProjection(true)
+    state = applyAutoReview(state, rawEvent('turn/start', { turn: 1 }))
+    state = applyAutoReview(state, rawEvent('autoReview/verdict', {
+      reviewId: 'p1', approvalId: 'a1', toolName: 'bash', provider: 'local-model-probe',
+      durationMs: 0, decision: 'allow', reason: 'the local model is not running (HTTP 502)',
+      outcome: 'allowed-once', localModelProbeFailed: 'http://127.0.0.1:8082/v1/models: HTTP 502',
+    }, 1))
+    expect(viewAutoReview(state)).toMatchObject({ verdictsUsed: 0, failuresUsed: 0, allows: 1, denies: 0, fallbacks: 0 })
+  })
+
   it('folds state, verdicts, budgets, circuit, and deny rows', () => {
     let state = initAutoReviewProjection(true)
     state = applyAutoReview(state, rawEvent('autoReview/state', { enabled: false }))

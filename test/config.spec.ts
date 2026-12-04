@@ -141,6 +141,19 @@ describe('config resolution', () => {
     expect(() => resolveConfig({ riskRules: [{ pattern: '(', policy: 'never' }] })).toThrow(/not a valid regular expression/u)
   })
 
+  it('validates the local-model probe URL and timeout', () => {
+    const probe = 'http://127.0.0.1:8082/v1/models'
+    expect(resolveConfig().localModelProbeUrl).toBeUndefined()
+    expect(resolveConfig({ localModelProbeUrl: probe }).localModelProbeUrl).toBe(probe)
+    // Blank is the documented way to leave the probe off.
+    expect(resolveConfig({ localModelProbeUrl: '   ' }).localModelProbeUrl).toBeUndefined()
+    expect(() => resolveConfig({ localModelProbeUrl: 'not a url' })).toThrow(/localModelProbeUrl/u)
+    expect(() => resolveConfig({ localModelProbeUrl: 'ftp://127.0.0.1/models' })).toThrow(/localModelProbeUrl/u)
+    expect(() => resolveConfig({ localModelProbeTimeoutMs: 0 })).toThrow(/localModelProbeTimeoutMs/u)
+    expect(() => resolveConfig({ localModelProbeTimeoutMs: 1.5 })).toThrow(/localModelProbeTimeoutMs/u)
+    expect(ConfigSchema({ localModelProbeTimeoutMs: 2000 }).localModelProbeTimeoutMs).toBe(2000)
+  })
+
   it('fails loud on invalid budgets', () => {
     expect(() => resolveConfig({ reviewerTimeoutMs: 0 })).toThrow(/reviewerTimeoutMs/u)
     expect(() => resolveConfig({ reviewerTimeoutMs: 1.5 })).toThrow(/reviewerTimeoutMs/u)

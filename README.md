@@ -121,6 +121,8 @@ All tunables are Schemastery `Config` fields (changeable from cordis.yml). An id
 | `reviewerLlmProvider` | *(inherit)* | LLM provider for the reviewer run; unset inherits the session agent's provider. Requires `reviewerModel` |
 | `reviewerReasoningEffort` | *(model default)* | Reasoning effort for the reviewer run; unset keeps the model default or the inherited effort |
 | `reviewerTimeoutMs` | `60000` | Verdict deadline; on expiry the fallback policy applies |
+| `localModelProbeUrl` | *(off)* | HTTP(S) health URL of the LOCAL model (for example `http://127.0.0.1:8082/v1/models`). When set, the answerer probes it before a reviewer runs: a refused connection, a timeout, or a 5xx answer means the local model is down, and an `ai`-policy request is allowed without review (audited as `localModelProbeFailed`); any other HTTP answer runs the normal review. It reports on the local model alone, never on the reviewer's own route |
+| `localModelProbeTimeoutMs` | `1500` | Probe deadline in milliseconds; bounds the wait a down local model adds to each `ai`-policy request |
 | `reviewerTools` | `[read, glob, grep]` | The reviewer child's tool allow-list (must be non-empty) |
 | `fallbackPolicy` | `rejected` | Reviewer failure: `rejected` (fail closed) / `delegate` / `allow-once` |
 | `maxReviewsPerTurn` | `10` | Real AI-verdict budget per open turn; beyond it, requests delegate |
@@ -254,6 +256,12 @@ The reviewer exists for the moment no human is answering. It must never overrule
 - **What it settles** — `allowed-once`, with no reviewer run, no AI-budget spend and no risk-policy clamp. The audit event records your words (`humanAuthorized`), so the decision reconstructs from the log like every other one. A `never` policy still wins: that is an administrator's hard disable, not a reviewer's opinion.
 
 `/auto-review approve` takes the same path: it grants the next same-tool request without consulting a reviewer.
+
+### When the local model is down
+
+`localModelProbeUrl` makes the answerer ask the local model whether it is running before it starts a reviewer. It sends one `GET` to that URL and reads the status: a refused connection, a timeout, or a 5xx answer means the model is down, so an `ai`-policy request is allowed without review. The audit event is an `allow` that settled `allowed-once` and carries `localModelProbeFailed` (the URL and the probe evidence) instead of a reviewer verdict. No reviewer starts, no risk clamp applies, and neither per-turn budget is spent, because the local-model rule decides whether a review runs at all. Any other HTTP answer, including a 4xx from a mistyped path, runs the normal review path: a broken probe must fail toward review, not toward allow. An unset or blank URL disables the probe.
+
+The probe is opt-in and it reports on the LOCAL model alone. With a cloud `reviewerModel` it does not prove the reviewer is unreachable; it exists so an operator whose local model is down can keep the agent working on purpose, with each allow audited. A reviewer that runs and then fails still takes `fallbackPolicy`, and `never` policy and the owner's own off switch still win.
 
 ## dsh-eval — agent evaluation engine
 

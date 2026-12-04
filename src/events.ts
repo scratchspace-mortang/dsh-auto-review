@@ -67,6 +67,17 @@ declare module '@deepseek-ai/dsh-session/types' {
        */
       humanAuthorized?: string
       /**
+       * Present when the pre-review LOCAL-MODEL PROBE failed and the answerer
+       * settled the request by the local-model rule instead of running a
+       * reviewer: the probe URL and the failure evidence (`HTTP 5xx`, the
+       * transport error, or the timeout). Such a verdict is always an `allow`
+       * that settled `allowed-once`, carries no risk level because no reviewer
+       * judged the call, and spent no reviewer run — so it is neither an
+       * AI-budget verdict nor a reviewer failure. It says the LOCAL model is
+       * down, never that the (possibly cloud) reviewer is unavailable.
+       */
+      localModelProbeFailed?: string
+      /**
        * Present when the REVIEWER's allow rested on an explicit grant from the
        * session owner in the transcript (`[user]` lines): the verdict is an
        * `allow` that settled `allowed-once` past the risk clamp, and it names
@@ -384,14 +395,18 @@ export function openTurnVerdicts(events: readonly SessionEvent[]): SessionEventM
  * Fallback verdicts do not count: they are budgeted separately by
  * {@link autoReviewFailuresInOpenTurn}, so a failing reviewer does not eat
  * the AI-decision budget. An authorization grant does not count either: no
- * reviewer ran for it, so it cannot starve the calls that still need one.
+ * reviewer ran for it, so it cannot starve the calls that still need one. A
+ * local-model-probe allow does not count for the same reason: the local model
+ * being down settles the call without a reviewer.
  * A turn without `turn/start` (or one already closed by `turn/end`) counts
  * zero.
  * @param events - session events in log order.
  * @returns the decision-carrying reviewed verdict count inside the current open turn.
  */
 export function autoReviewsInOpenTurn(events: readonly SessionEvent[]): number {
-  return openTurnVerdicts(events).filter(data => data.decision !== undefined && data.humanAuthorized === undefined).length
+  return openTurnVerdicts(events).filter(data =>
+    data.decision !== undefined && data.humanAuthorized === undefined && data.localModelProbeFailed === undefined,
+  ).length
 }
 
 /**

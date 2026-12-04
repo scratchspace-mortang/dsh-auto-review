@@ -349,6 +349,90 @@ describe.skipIf(InvariantRegistry === undefined)('auto-review invariants', () =>
     })
   })
 
+  it('validates a local-model-probe allow and refuses contradictory shapes', async () => {
+    const { session } = await mount()
+    session.append('approval/asked', { id: ApprovalRequestId('a-probe'), toolName: 'bash' })
+    session.append('autoReview/verdict', {
+      reviewId: AutoReviewVerdictId('r-probe'),
+      approvalId: ApprovalRequestId('a-probe'),
+      toolName: 'bash',
+      provider: 'local-model-probe',
+      durationMs: 0,
+      decision: 'allow',
+      reason: 'the local model is not running (http://127.0.0.1:8082/v1/models: HTTP 502), so the request is allowed without review',
+      outcome: 'allowed-once',
+      localModelProbeFailed: 'http://127.0.0.1:8082/v1/models: HTTP 502',
+    })
+    session.append('approval/asked', { id: ApprovalRequestId('a-probe-bad'), toolName: 'bash' })
+    expect(() => {
+      session.append('autoReview/verdict', {
+        reviewId: AutoReviewVerdictId('r-probe-deny'),
+        approvalId: ApprovalRequestId('a-probe-bad'),
+        toolName: 'bash',
+        provider: 'local-model-probe',
+        durationMs: 0,
+        decision: 'deny',
+        reason: 'no',
+        outcome: 'rejected',
+        localModelProbeFailed: 'http://127.0.0.1:8082/v1/models: HTTP 502',
+      })
+    }).toThrow(/localModelProbeFailed/u)
+    expect(() => {
+      session.append('autoReview/verdict', {
+        reviewId: AutoReviewVerdictId('r-probe-risk'),
+        approvalId: ApprovalRequestId('a-probe-bad'),
+        toolName: 'bash',
+        provider: 'local-model-probe',
+        durationMs: 0,
+        decision: 'allow',
+        reason: 'allowed',
+        riskLevel: 'high',
+        outcome: 'allowed-once',
+        localModelProbeFailed: 'http://127.0.0.1:8082/v1/models: HTTP 502',
+      })
+    }).toThrow(/riskLevel alongside localModelProbeFailed/u)
+    expect(() => {
+      session.append('autoReview/verdict', {
+        reviewId: AutoReviewVerdictId('r-probe-outcome'),
+        approvalId: ApprovalRequestId('a-probe-bad'),
+        toolName: 'bash',
+        provider: 'local-model-probe',
+        durationMs: 0,
+        decision: 'allow',
+        reason: 'allowed',
+        outcome: 'rejected',
+        localModelProbeFailed: 'http://127.0.0.1:8082/v1/models: HTTP 502',
+      })
+    }).toThrow(/did not settle allowed-once/u)
+    expect(() => {
+      session.append('autoReview/verdict', {
+        reviewId: AutoReviewVerdictId('r-probe-grant'),
+        approvalId: ApprovalRequestId('a-probe-bad'),
+        toolName: 'bash',
+        provider: 'local-model-probe',
+        durationMs: 0,
+        decision: 'allow',
+        reason: 'allowed',
+        outcome: 'allowed-once',
+        ownerGrant: true,
+        localModelProbeFailed: 'http://127.0.0.1:8082/v1/models: HTTP 502',
+      })
+    }).toThrow(/localModelProbeFailed alongside a grant/u)
+    expect(() => {
+      session.append('autoReview/verdict', {
+        reviewId: AutoReviewVerdictId('r-probe-empty'),
+        approvalId: ApprovalRequestId('a-probe-bad'),
+        toolName: 'bash',
+        provider: 'local-model-probe',
+        durationMs: 0,
+        decision: 'allow',
+        reason: 'allowed',
+        outcome: 'allowed-once',
+        localModelProbeFailed: '',
+      })
+    }).toThrow(/empty localModelProbeFailed/u)
+  })
+
   it('accepts an override referencing a deny verdict and fails an orphan', async () => {
     const { session } = await mount()
     session.append('approval/asked', { id: ApprovalRequestId('a-over'), toolName: 'bash' })

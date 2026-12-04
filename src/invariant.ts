@@ -164,6 +164,30 @@ const install: InvariantInstaller = Object.assign((ctx: Context, fail: Invariant
           fail(`autoReview/verdict ${JSON.stringify(data.reviewId)} carries a humanAuthorized grant with provider ${JSON.stringify(data.provider)}`)
         }
       }
+      if (data.localModelProbeFailed !== undefined) {
+        // A local-model-probe allow settles WITHOUT a reviewer: the local
+        // model was down and the mount's local-model rule allowed the call.
+        // It carries no reviewer's judgment (no risk level, no escalation, no
+        // grant) and always settles allowed-once.
+        if (typeof data.localModelProbeFailed !== 'string' || data.localModelProbeFailed.length === 0) {
+          fail(`autoReview/verdict ${JSON.stringify(data.reviewId)} has empty localModelProbeFailed evidence`)
+        }
+        if (data.decision !== 'allow') {
+          fail(`autoReview/verdict ${JSON.stringify(data.reviewId)} carries localModelProbeFailed on a ${JSON.stringify(data.decision)} verdict`)
+        }
+        if (data.outcome !== 'allowed-once') {
+          fail(`autoReview/verdict ${JSON.stringify(data.reviewId)} carries localModelProbeFailed that did not settle allowed-once`)
+        }
+        if (data.riskLevel !== undefined) {
+          fail(`autoReview/verdict ${JSON.stringify(data.reviewId)} carries a riskLevel alongside localModelProbeFailed`)
+        }
+        if (data.ownerGrant !== undefined || data.humanAuthorized !== undefined) {
+          fail(`autoReview/verdict ${JSON.stringify(data.reviewId)} carries localModelProbeFailed alongside a grant`)
+        }
+        if (data.escalation !== undefined) {
+          fail(`autoReview/verdict ${JSON.stringify(data.reviewId)} carries localModelProbeFailed alongside escalation ${JSON.stringify(data.escalation)}`)
+        }
+      }
       if (data.ownerGrant !== undefined) {
         // The reviewer's allow rested on an explicit owner grant: the call
         // settles by itself, so it is always an allow that settled and never

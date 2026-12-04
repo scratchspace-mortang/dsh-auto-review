@@ -26,6 +26,8 @@ riskRules:
 reviewerProvider: fork        # the in-process fork subagent backend
 reviewerModel: null           # omit or null: inherit the session agent's route
 reviewerTimeoutMs: 60000
+localModelProbeUrl: null      # e.g. http://127.0.0.1:8082/v1/models; a refused connection, timeout or 5xx allows an ai-policy request without review
+localModelProbeTimeoutMs: 1500  # probe deadline; bounds the wait a down local model adds to each request
 reviewerTools: [read, glob, grep]   # read-only allow-list for the reviewer child
 fallbackPolicy: rejected      # fail closed on reviewer failure (delegate | allow-once)
 maxReviewsPerTurn: 10         # real AI verdicts per open turn

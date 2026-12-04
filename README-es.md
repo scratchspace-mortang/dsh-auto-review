@@ -118,6 +118,8 @@ Todas las opciones son campos Schemastery `Config` (modificables desde cordis.ym
 | `reviewerLlmProvider` | *(heredado)* | Proveedor LLM de la ejecución del revisor; si no se define, hereda el proveedor del agente de sesión. Requiere `reviewerModel` |
 | `reviewerReasoningEffort` | *(predeterminado del modelo)* | Esfuerzo de razonamiento de la ejecución del revisor; si no se define, aplica el predeterminado del modelo o el esfuerzo heredado |
 | `reviewerTimeoutMs` | `60000` | Plazo del veredicto; al vencer se aplica la política de fallback |
+| `localModelProbeUrl` | *(desactivado)* | URL HTTP(S) de salud del modelo LOCAL (por ejemplo `http://127.0.0.1:8082/v1/models`). Si se define, el answerer la sondea antes de ejecutar al reviewer: una conexión rechazada, un timeout o una respuesta 5xx significan que el modelo local no está en marcha, y una petición con política `ai` se permite sin revisión (auditada como `localModelProbeFailed`); cualquier otra respuesta HTTP sigue la revisión normal. Informa solo sobre el modelo local, nunca sobre la ruta del propio reviewer |
+| `localModelProbeTimeoutMs` | `1500` | Plazo del sondeo en milisegundos; acota la espera que un modelo local caído añade a cada petición de política `ai` |
 | `reviewerTools` | `[read, glob, grep]` | Lista blanca de herramientas del hijo revisor (debe ser no vacía) |
 | `fallbackPolicy` | `rejected` | Ante fallo del revisor: `rejected` (cierre en fallo) / `delegate` / `allow-once` |
 | `maxReviewsPerTurn` | `10` | Presupuesto de veredictos de IA reales por turno abierto; superado, las solicitudes delegan |
@@ -240,6 +242,13 @@ El panel lee solo valores completos de proyección — nunca recibe el flujo cru
 ```
 
 **Orden de composición.** El answerer se ejecuta en su posición de registro en la cascada: si un answerer de UI humana se compone ANTES de la fila `auto-review`, los humanos responden primero y el revisor solo ve lo que se delega aguas abajo. Verifícalo con `dsh --profile <name> --dump-config` y coloca la fila `auto-review` antes de tus filas de answerer humano cuando quieras que las herramientas de política ai se enruten primero al revisor.
+
+### Cuando el modelo local no está en marcha
+
+`localModelProbeUrl` hace que el answerer pregunte al modelo local si está en marcha antes de iniciar un reviewer. Envía un `GET` a esa URL y lee el estado: una conexión rechazada, un timeout o una respuesta 5xx significan que el modelo no está en marcha, así que una petición con política `ai` se permite sin revisión. El evento de auditoría es un `allow` que quedó en `allowed-once` y lleva `localModelProbeFailed` (la URL y la evidencia del sondeo) en lugar de un veredicto del reviewer. No se inicia ningún reviewer, no se aplica el límite de riesgo y no se consume ninguno de los presupuestos por turno, porque la regla del modelo local decide si se ejecuta una revisión. Cualquier otra respuesta HTTP, incluida una 4xx por una ruta mal escrita, sigue el camino normal de revisión: un sondeo roto debe fallar hacia la revisión, no hacia el permiso. Una URL sin definir o en blanco desactiva el sondeo.
+
+El sondeo es opcional y solo informa sobre el modelo LOCAL. Con un `reviewerModel` en la nube no demuestra que el reviewer sea inalcanzable; existe para que un operador cuyo modelo local está caído pueda mantener el agente funcionando a propósito, con cada permiso auditado. Un reviewer que sí se ejecuta y falla sigue tomando `fallbackPolicy`, y la política `never` y el interruptor del owner siguen ganando.
+
 
 ## dsh-eval — motor de evaluación de agentes
 
