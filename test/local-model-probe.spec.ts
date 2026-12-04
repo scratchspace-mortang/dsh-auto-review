@@ -39,6 +39,13 @@ function stubProbe(impl: (url: string, init: RequestInit) => Promise<Response>) 
   return fn
 }
 
+/** A fetch that rejects only when the probe's own timeout aborts its request. */
+function abortingFetch(_url: string, init: RequestInit): Promise<Response> {
+  return new Promise<Response>((_resolve, reject) => {
+    init.signal?.addEventListener('abort', () => reject(new Error('The operation was aborted')), { once: true })
+  })
+}
+
 /** The last session event of a type. */
 function lastEvent<T extends { type: string; data: unknown }>(events: readonly T[], type: string): T | undefined {
   for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -184,9 +191,7 @@ describe('answerer local-model rule', () => {
       callId: CallId('call-refused'),
     }, next)
     expect(refused.outcome).toBe('allowed-once')
-    stubProbe((_url, init) => new Promise<Response>((_resolve, reject) => {
-      init.signal?.addEventListener('abort', () => reject(new Error('The operation was aborted')), { once: true })
-    }))
+    stubProbe(abortingFetch)
     const timedOut = await dispatchAskedApproval(harness.ctx, harness.session, {
       agent: harness.agent,
       toolName: 'bash',
